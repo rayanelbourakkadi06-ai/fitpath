@@ -1,0 +1,11 @@
+# Allow-list: ignore everything, then let in only what the image needs.
+# Safer than listing things to exclude - a new file (secrets, test
+# results, local binaries) can't slip into the build by accident.
+*
+!fitpath_core.h
+!fitpath_core.c
+!fitpath.c
+!test_fitpath.c
+# used only by the "web" stage (Phase 6)
+!server.py
+!index.html
