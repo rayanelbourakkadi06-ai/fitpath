@@ -647,7 +647,7 @@ GitHub Container Registry
 
 ## Use of AI
 
-I used an AI assistant in this project: it generated a large part of the C code, the tests, the Dockerfile, the Kubernetes files and the GitHub Actions workflows, and helped me write this README.
+I used an AI assistant in this project: it generated a part of the C code, it helped with the tests, the Dockerfile when i got stuck, the Kubernetes files and the GitHub Actions workflows, and helped me write this README.
 
 What I did myself:
 
