@@ -11,9 +11,6 @@ Kubernetes Jobs, a web front end, a Kubernetes Deployment, and GitHub
 Actions pipelines that test and publish everything on every push.
 
 > fitpath gives an **estimate based on a standard formula. It is not medical advice.**
-
-I wrote this README to document what each piece does, how to run it, and why it's set up the way it is for the course.
-
 ---
 
 ## Contents
