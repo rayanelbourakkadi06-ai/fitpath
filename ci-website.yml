@@ -1,0 +1,95 @@
+# ci-website.yml - pipeline for the web part (server.py + index.html).
+#
+# Kept separate from ci.yml so a change to the page doesn't wait for the
+# slow Kubernetes job, and a web failure is easy to spot on its own.
+# It still builds the fitpath image, because the server calls it.
+
+name: ci-website
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - server.py
+      - index.html
+      - test-web.sh
+      - Dockerfile
+      - "fitpath*.c"
+      - "fitpath*.h"
+      - .github/workflows/ci-website.yml
+  pull_request:
+    paths:
+      - server.py
+      - index.html
+      - test-web.sh
+      - Dockerfile
+      - "fitpath*.c"
+      - "fitpath*.h"
+      - .github/workflows/ci-website.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash             # adds -o pipefail, see ci.yml
+
+jobs:
+  check-web:
+    name: static checks for server.py and index.html
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7.0.1
+
+      - uses: actions/setup-python@v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: server.py compiles and uses only the standard library
+        run: |
+          python -m py_compile server.py
+          # Any import that is not in the standard library fails here.
+          python - <<'EOF'
+          import ast, sys
+          names = set()
+          for node in ast.walk(ast.parse(open("server.py").read())):
+              if isinstance(node, ast.Import):
+                  names.update(alias.name.split(".")[0] for alias in node.names)
+              elif isinstance(node, ast.ImportFrom) and node.module:
+                  names.add(node.module.split(".")[0])
+          outside = sorted(names - set(sys.stdlib_module_names))
+          print("imports:", ", ".join(sorted(names)))
+          sys.exit(f"not standard library: {outside}" if outside else 0)
+          EOF
+
+      - name: index.html has its key parts
+        run: |
+          for part in 'id="wizard"' 'id="chart"' '/api/project' 'lang="en"'; do
+            grep -q -- "$part" index.html || { echo "index.html is missing $part"; exit 1; }
+          done
+          echo "index.html OK"
+
+  test-web:
+    name: integration tests (test-web.sh)
+    needs: check-web
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7.0.1
+
+      - uses: actions/setup-python@v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: build the fitpath image the server will call
+        run: docker build -t fitpath:ci .
+
+      - name: run test-web.sh
+        run: ./test-web.sh fitpath:ci 8099
+
+      - name: upload web test results
+        if: always()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: test-results-web
+          path: results/
