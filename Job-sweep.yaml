@@ -1,0 +1,65 @@
+# Job-sweep.yaml - MANY pods: one person, four different goal weights.
+#
+# An Indexed Job gives every pod a number (0, 1, 2, 3). Each pod turns
+# its number into a goal: 70, 71, 72, 73 kg. Comparing their logs shows
+# how much longer each extra kilo takes.
+#
+# completions: 4 -> four pods must succeed in total
+# parallelism: 2 -> at most two run at the same time, so you can watch
+#                   Kubernetes queue the other two
+#
+#   kubectl apply -f Job-sweep.yaml
+#   kubectl wait --for=condition=complete job/fitpath-goal-sweep --timeout=120s
+#   kubectl logs -l job-name=fitpath-goal-sweep --prefix | grep result
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: fitpath-goal-sweep
+  labels:
+    app: fitpath
+    case: goal-sweep
+spec:
+  completionMode: Indexed
+  completions: 4
+  parallelism: 2
+  backoffLimitPerIndex: 1   # a failing index retries alone, not the whole Job
+  activeDeadlineSeconds: 120
+  template:
+    metadata:
+      labels:
+        app: fitpath
+        case: goal-sweep
+    spec:
+      restartPolicy: Never
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: fitpath
+          image: fitpath:1.0
+          imagePullPolicy: Never
+          env:
+            # The image has no shell, so the index can't be handled by a
+            # script. Instead Kubernetes itself puts it into an argument:
+            # $(GOAL_INDEX) inside args is replaced before the program starts.
+            - name: GOAL_INDEX
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.annotations['batch.kubernetes.io/job-completion-index']
+          args: ["sex=m", "age=29", "height=183", "weight=90",
+                 "goal=7$(GOAL_INDEX)",          # index 0..3 -> goal 70..73
+                 "activity=moderate", "pace=normal"]
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests:
+              cpu: 10m
+              memory: 8Mi
+            limits:
+              cpu: 100m
+              memory: 32Mi
