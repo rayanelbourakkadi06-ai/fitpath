@@ -1,0 +1,56 @@
+# CronJob.yaml - re-run the projection on a schedule.
+#
+# Idea: a weekly "weigh-in" check every Monday at 07:00. In a real app
+# the weight would come from the user's latest entry; here it is fixed.
+#
+#   kubectl apply -f CronJob.yaml
+#   kubectl create job fitpath-weighin-now --from=cronjob/fitpath-weekly-weighin
+#     (runs it immediately instead of waiting for Monday - used by CI)
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: fitpath-weekly-weighin
+  labels:
+    app: fitpath
+    case: scheduled
+spec:
+  schedule: "0 7 * * 1"          # minute hour day month weekday -> Mon 07:00
+  timeZone: "Europe/Berlin"      # without this, the cluster's UTC is used
+  concurrencyPolicy: Forbid      # never two weigh-ins at once
+  startingDeadlineSeconds: 3600  # if the cluster was down at 07:00, still run until 08:00
+  successfulJobsHistoryLimit: 3  # keep a few old runs to read their logs
+  failedJobsHistoryLimit: 1
+  jobTemplate:
+    spec:
+      backoffLimit: 1
+      activeDeadlineSeconds: 60
+      template:
+        metadata:
+          labels:
+            app: fitpath
+            case: scheduled
+        spec:
+          restartPolicy: Never
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65532
+            seccompProfile:
+              type: RuntimeDefault
+          containers:
+            - name: fitpath
+              image: fitpath:1.0
+              imagePullPolicy: Never
+              args: ["sex=f", "age=34", "height=170", "weight=78.5", "goal=72",
+                     "activity=light", "pace=slow"]
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities:
+                  drop: ["ALL"]
+              resources:
+                requests:
+                  cpu: 10m
+                  memory: 8Mi
+                limits:
+                  cpu: 100m
+                  memory: 32Mi
