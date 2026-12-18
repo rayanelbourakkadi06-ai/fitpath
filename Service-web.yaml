@@ -1,0 +1,23 @@
+# Service-web.yaml - one stable address in front of the web pods.
+#
+# Pods come and go (and get new IP addresses each time). The Service keeps
+# one fixed name and port, and spreads requests over whichever pods with
+# the label app=fitpath-web are currently READY.
+#
+# type NodePort also opens port 30080 on the cluster's node, so a browser
+# outside the cluster can reach it:  minikube service fitpath-web --url
+apiVersion: v1
+kind: Service
+metadata:
+  name: fitpath-web
+  labels:
+    app: fitpath-web
+spec:
+  type: NodePort
+  selector:
+    app: fitpath-web       # must match the pod labels in Deployment-web.yaml
+  ports:
+    - name: http
+      port: 80             # inside the cluster: http://fitpath-web
+      targetPort: http     # the container's named port (8080)
+      nodePort: 30080      # outside: <node-ip>:30080Service-web.yaml
