@@ -1,0 +1,413 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>fitpath - weekly weight projection</title>
+<style>
+  /* Warm paper palette: cream page, terracotta accent, charcoal ink. */
+  :root {
+    --paper: #f4ecdf;
+    --card: #fffaf2;
+    --ink: #2e2925;
+    --muted: #7b6f63;
+    --line: #e2d4bd;
+    --accent: #c0603c;
+    --accent-dark: #9b4a2c;
+    --accent-soft: #f3dccf;
+    --ok: #5c7a4c;
+    --error-bg: #fbe6df;
+    --radius: 14px;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    min-height: 100vh;
+    background: var(--paper);
+    color: var(--ink);
+    font: 16px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif;
+    display: flex;
+    justify-content: center;
+    padding: 40px 16px;
+  }
+  main { width: 100%; max-width: 680px; }
+  h1, h2 { font-family: Georgia, "Times New Roman", serif; font-weight: normal; }
+  h1 { font-size: 2.1rem; margin: 0 0 4px; }
+  h1 span { color: var(--accent); }
+  .tagline { color: var(--muted); margin: 0 0 28px; }
+
+  .card {
+    background: var(--card);
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    padding: 28px;
+    box-shadow: 0 2px 0 var(--line);
+  }
+
+  /* progress: three dashes that fill in as you go */
+  .progress { display: flex; gap: 8px; margin-bottom: 6px; }
+  .progress i { flex: 1; height: 5px; border-radius: 3px; background: var(--line); }
+  .progress i.done { background: var(--accent); }
+  .step-label { color: var(--muted); font-size: .85rem; margin-bottom: 18px; }
+
+  .step { display: none; }
+  .step.active { display: block; }
+  .step h2 { margin: 0 0 18px; font-size: 1.5rem; }
+
+  label.field { display: block; margin-bottom: 18px; font-weight: 600; }
+  label.field small { display: block; font-weight: normal; color: var(--muted); }
+  input[type=text] {
+    margin-top: 6px; width: 100%; max-width: 220px;
+    padding: 10px 12px; font: inherit;
+    border: 1px solid var(--line); border-radius: 10px; background: #fff;
+  }
+  input[type=text]:focus { outline: 2px solid var(--accent); border-color: transparent; }
+
+  /* radio choices drawn as cards */
+  fieldset { border: 0; padding: 0; margin: 0 0 20px; }
+  legend { font-weight: 600; margin-bottom: 8px; }
+  .choices { display: grid; gap: 10px; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); }
+  .choices label {
+    border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px;
+    cursor: pointer; background: #fff;
+  }
+  .choices label small { display: block; color: var(--muted); font-size: .8rem; }
+  .choices input { accent-color: var(--accent); margin-right: 6px; }
+  .choices label:has(input:checked) { border-color: var(--accent); background: var(--accent-soft); }
+
+  .live-note { color: var(--muted); font-size: .9rem; min-height: 1.5em; }
+
+  .error {
+    background: var(--error-bg); border-left: 4px solid var(--accent);
+    padding: 10px 14px; border-radius: 6px; margin: 4px 0 16px;
+  }
+  .error:empty { display: none; }
+
+  .buttons { display: flex; gap: 10px; justify-content: space-between; margin-top: 8px; }
+  button {
+    font: inherit; padding: 10px 20px; border-radius: 999px; cursor: pointer;
+    border: 1px solid var(--accent); background: var(--accent); color: #fff;
+  }
+  button:hover { background: var(--accent-dark); }
+  button.quiet { background: transparent; color: var(--accent-dark); }
+  button.quiet:hover { background: var(--accent-soft); }
+  button:disabled { opacity: .6; cursor: wait; }
+
+  /* result */
+  .headline { font-family: Georgia, serif; font-size: 1.3rem; margin: 0 0 4px; }
+  .headline.reached { color: var(--ok); }
+  .hint { color: var(--muted); margin: 0 0 16px; }
+  svg { width: 100%; height: auto; display: block; margin: 8px 0 4px; }
+  .legend { font-size: .82rem; color: var(--muted); display: flex; gap: 18px; flex-wrap: wrap; }
+  .legend b { display: inline-block; width: 18px; height: 3px; vertical-align: middle; margin-right: 6px; }
+  details { margin-top: 18px; }
+  summary { cursor: pointer; color: var(--accent-dark); }
+  table { border-collapse: collapse; width: 100%; font-size: .88rem; margin-top: 10px; }
+  th, td { text-align: right; padding: 4px 8px; border-bottom: 1px solid var(--line); }
+  th { color: var(--muted); font-weight: 600; }
+  tr.floor td { background: var(--accent-soft); }
+  footer { color: var(--muted); font-size: .8rem; margin-top: 18px; text-align: center; }
+</style>
+</head>
+<body>
+<main>
+  <h1>fit<span>path</span></h1>
+  <p class="tagline">Three questions, then a week-by-week path to your goal weight.</p>
+
+  <div class="card">
+    <div class="progress" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
+    <div class="step-label" id="step-label"></div>
+
+    <form id="wizard" novalidate>
+      <!-- Step 1 -->
+      <section class="step" data-title="About you">
+        <h2>About you</h2>
+        <fieldset>
+          <legend>Sex <small>(the BMR formula differs by sex)</small></legend>
+          <div class="choices">
+            <label><input type="radio" name="sex" value="f">Female</label>
+            <label><input type="radio" name="sex" value="m">Male</label>
+          </div>
+        </fieldset>
+        <label class="field">Age <small>years, 16-100</small>
+          <input type="text" name="age" inputmode="numeric" autocomplete="off"></label>
+        <label class="field">Height <small>cm, 120-230</small>
+          <input type="text" name="height" inputmode="decimal" autocomplete="off"></label>
+      </section>
+
+      <!-- Step 2 -->
+      <section class="step" data-title="Your weight">
+        <h2>Where you are, where you're going</h2>
+        <label class="field">Current weight <small>kg, 35-300</small>
+          <input type="text" name="weight" inputmode="decimal" autocomplete="off"></label>
+        <label class="field">Goal weight <small>kg, 35-300</small>
+          <input type="text" name="goal" inputmode="decimal" autocomplete="off"></label>
+        <p class="live-note" id="direction-note"></p>
+      </section>
+
+      <!-- Step 3 -->
+      <section class="step" data-title="Your week">
+        <h2>How you live</h2>
+        <fieldset>
+          <legend>Activity</legend>
+          <div class="choices">
+            <label><input type="radio" name="activity" value="sedentary">Sedentary<small>desk job, little exercise</small></label>
+            <label><input type="radio" name="activity" value="light">Light<small>1-3 workouts a week</small></label>
+            <label><input type="radio" name="activity" value="moderate">Moderate<small>3-5 workouts a week</small></label>
+            <label><input type="radio" name="activity" value="active">Active<small>hard training most days</small></label>
+          </div>
+        </fieldset>
+        <fieldset>
+          <legend>Pace</legend>
+          <div class="choices">
+            <label><input type="radio" name="pace" value="slow">Slow<small>0.25 kg / week</small></label>
+            <label><input type="radio" name="pace" value="normal">Normal<small>0.5 kg / week</small></label>
+            <label><input type="radio" name="pace" value="fast">Fast<small>0.75 kg / week</small></label>
+          </div>
+        </fieldset>
+      </section>
+
+      <!-- Step 4: result -->
+      <section class="step" data-title="Your path">
+        <p class="headline" id="headline"></p>
+        <p class="hint" id="hint"></p>
+        <svg id="chart" viewBox="0 0 640 300" role="img" aria-label="Weight per week"></svg>
+        <div class="legend">
+          <span><b style="background:var(--ink)"></b>projected weight</span>
+          <span><b style="background:var(--ok)"></b>goal</span>
+          <span><b style="background:var(--accent)"></b>week slowed by the safety floor</span>
+        </div>
+        <details>
+          <summary>Show the week-by-week table</summary>
+          <table>
+            <thead><tr><th>week</th><th>weight kg</th><th>BMR</th><th>burn</th><th>eat kcal/day</th><th>change</th></tr></thead>
+            <tbody id="table-body"></tbody>
+          </table>
+        </details>
+      </section>
+
+      <div class="error" id="error" role="alert"></div>
+
+      <div class="buttons">
+        <button type="button" class="quiet" id="back">Back</button>
+        <button type="submit" id="next">Next</button>
+      </div>
+    </form>
+  </div>
+  <footer>An estimate based on the Mifflin-St Jeor formula - not medical advice.</footer>
+</main>
+
+<script>
+"use strict";
+
+// The same limits fitpath checks. Checking here too gives instant,
+// friendly messages; the server and fitpath still check again, because
+// anyone can send a request without this page.
+const RULES = {
+  age:    { min: 16,  max: 100, whole: true,  label: "Age" },
+  height: { min: 120, max: 230, whole: false, label: "Height" },
+  weight: { min: 35,  max: 300, whole: false, label: "Current weight" },
+  goal:   { min: 35,  max: 300, whole: false, label: "Goal weight" },
+};
+const STEP_FIELDS = [
+  ["sex", "age", "height"],
+  ["weight", "goal"],
+  ["activity", "pace"],
+];
+
+const form = document.getElementById("wizard");
+const steps = [...document.querySelectorAll(".step")];
+const errorBox = document.getElementById("error");
+const backButton = document.getElementById("back");
+const nextButton = document.getElementById("next");
+let current = 0;
+
+function value(name) {
+  const field = form.elements[name];
+  return (field.value || "").trim();
+}
+
+function checkField(name) {
+  const text = value(name);
+  if (name === "sex" || name === "activity" || name === "pace") {
+    return text ? "" : `Please choose a ${name}.`;
+  }
+  const rule = RULES[name];
+  if (text === "") return `${rule.label} is missing.`;
+  if (!/^\d+(\.\d+)?$/.test(text)) return `${rule.label} must be a plain number, like 72 or 72.5.`;
+  const number = Number(text);
+  if (rule.whole && !Number.isInteger(number)) return `${rule.label} must be a whole number.`;
+  if (number < rule.min || number > rule.max) return `${rule.label} must be between ${rule.min} and ${rule.max}.`;
+  return "";
+}
+
+function checkStep(index) {
+  for (const name of STEP_FIELDS[index]) {
+    const problem = checkField(name);
+    if (problem) return problem;
+  }
+  if (index === 1 && Number(value("weight")) === Number(value("goal"))) {
+    return "Your goal equals your current weight - there is nothing to project.";
+  }
+  return "";
+}
+
+function show(index) {
+  current = index;
+  steps.forEach((s, i) => s.classList.toggle("active", i === index));
+  document.querySelectorAll(".progress i").forEach((bar, i) => bar.classList.toggle("done", i <= index));
+  const last = index === steps.length - 1;
+  document.getElementById("step-label").textContent =
+    last ? "Your path" : `Step ${index + 1} of 3 - ${steps[index].dataset.title}`;
+  backButton.style.visibility = index === 0 ? "hidden" : "visible";
+  backButton.textContent = last ? "Change answers" : "Back";
+  nextButton.textContent = last ? "Start over" : index === 2 ? "Show my path" : "Next";
+  errorBox.textContent = "";
+  const firstInput = steps[index].querySelector("input");
+  if (firstInput && !last) firstInput.focus();
+}
+
+// On every change: drop the old error (it may be fixed now) and tell
+// the user straight away whether this is a cut or a bulk.
+form.addEventListener("input", () => {
+  errorBox.textContent = "";
+  const w = Number(value("weight")), g = Number(value("goal"));
+  const note = document.getElementById("direction-note");
+  if (!w || !g || checkField("weight") || checkField("goal")) { note.textContent = ""; return; }
+  const diff = Math.abs(w - g).toFixed(1);
+  note.textContent = g < w ? `That's a cut: ${diff} kg to lose.`
+                   : g > w ? `That's a bulk: ${diff} kg to gain.`
+                   : "Goal and current weight are the same.";
+});
+
+backButton.addEventListener("click", () => show(current === steps.length - 1 ? 0 : current - 1));
+
+form.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  if (current === steps.length - 1) {          // "Start over"
+    form.reset();
+    document.getElementById("direction-note").textContent = "";
+    show(0);
+    return;
+  }
+  const problem = checkStep(current);
+  if (problem) { errorBox.textContent = problem; return; }
+  if (current < 2) { show(current + 1); return; }
+  await project();
+});
+
+async function project() {
+  const profile = {};
+  for (const name of STEP_FIELDS.flat()) profile[name] = value(name);
+
+  nextButton.disabled = true;
+  nextButton.textContent = "Calculating...";
+  try {
+    const response = await fetch("/api/project", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(profile),
+    });
+    const data = await response.json();
+    if (!data.ok) {
+      errorBox.textContent = `The server said: ${data.error}`;
+      return;
+    }
+    renderResult(data);
+    show(3);
+  } catch (err) {
+    errorBox.textContent = "Could not reach the fitpath server. Is server.py running?";
+  } finally {
+    nextButton.disabled = false;
+    if (current !== 3) nextButton.textContent = "Show my path";
+  }
+}
+
+function renderResult(data) {
+  const headline = document.getElementById("headline");
+  headline.textContent = data.reached
+    ? `Goal reached in ${data.weeks.length} week${data.weeks.length === 1 ? "" : "s"}.`
+    : `After a year you would be at ${data.weeks.at(-1).weight.toFixed(1)} kg - not yet at ${data.goal} kg.`;
+  headline.classList.toggle("reached", data.reached);
+
+  const floorWeeks = data.weeks.filter(w => w.floor).length;
+  document.getElementById("hint").textContent = data.reached
+    ? (floorWeeks ? `${floorWeeks} week(s) were slowed by the safety floor (never eating below BMR x 1.1).` : "")
+    : "Set a nearer goal, or keep this goal and raise your activity level.";
+
+  const body = document.getElementById("table-body");
+  body.replaceChildren();
+  for (const w of data.weeks) {
+    const row = body.insertRow();
+    if (w.floor) row.className = "floor";
+    for (const cell of [w.week, w.weight.toFixed(2), w.bmr, w.burn, w.target,
+                        (w.change > 0 ? "+" : "") + w.change.toFixed(2)]) {
+      row.insertCell().textContent = cell;
+    }
+  }
+  drawChart(data);
+}
+
+// ---- SVG chart, drawn by hand (no chart library) ---------------------
+const SVG_NS = "http://www.w3.org/2000/svg";
+
+function svgElement(tag, attributes, text) {
+  const el = document.createElementNS(SVG_NS, tag);
+  for (const [k, v] of Object.entries(attributes)) el.setAttribute(k, v);
+  if (text !== undefined) el.textContent = text;
+  return el;
+}
+
+function drawChart(data) {
+  const svg = document.getElementById("chart");
+  svg.replaceChildren();
+  const W = 640, H = 300, left = 48, right = 16, top = 16, bottom = 36;
+
+  // Week 0 is the starting weight, so the line begins where the user is.
+  const points = [{ week: 0, weight: data.start, floor: false }, ...data.weeks];
+  const weights = [...points.map(p => p.weight), data.goal];
+  const low = Math.floor(Math.min(...weights) - 0.5);
+  const high = Math.ceil(Math.max(...weights) + 0.5);
+  const lastWeek = Math.max(points.at(-1).week, 1);
+
+  const x = week => left + (week / lastWeek) * (W - left - right);
+  const y = kg => top + ((high - kg) / (high - low)) * (H - top - bottom);
+
+  // y axis: about five gridlines at whole kilos
+  const yStep = Math.max(1, Math.round((high - low) / 5));
+  for (let kg = low; kg <= high; kg += yStep) {
+    svg.append(svgElement("line", { x1: left, x2: W - right, y1: y(kg), y2: y(kg), stroke: "#e2d4bd" }));
+    svg.append(svgElement("text", { x: left - 8, y: y(kg) + 4, "text-anchor": "end", "font-size": 11, fill: "#7b6f63" }, kg));
+  }
+  // x axis: about eight week labels
+  const xStep = Math.max(1, Math.ceil(lastWeek / 8));
+  for (let wk = 0; wk <= lastWeek; wk += xStep) {
+    svg.append(svgElement("text", { x: x(wk), y: H - bottom + 18, "text-anchor": "middle", "font-size": 11, fill: "#7b6f63" }, wk));
+  }
+  svg.append(svgElement("text", { x: W - right, y: H - 4, "text-anchor": "end", "font-size": 11, fill: "#7b6f63" }, "week"));
+
+  // goal line
+  svg.append(svgElement("line", { x1: left, x2: W - right, y1: y(data.goal), y2: y(data.goal),
+                                  stroke: "#5c7a4c", "stroke-width": 2, "stroke-dasharray": "6 5" }));
+
+  // weight line
+  const path = points.map(p => `${x(p.week).toFixed(1)},${y(p.weight).toFixed(1)}`).join(" ");
+  svg.append(svgElement("polyline", { points: path, fill: "none", stroke: "#2e2925", "stroke-width": 2.5,
+                                      "stroke-linejoin": "round" }));
+
+  // a dot per week; terracotta ring = the safety floor slowed that week
+  for (const p of points.slice(1)) {
+    const dot = svgElement("circle", {
+      cx: x(p.week), cy: y(p.weight), r: p.floor ? 4.5 : 2.5,
+      fill: p.floor ? "#fffaf2" : "#2e2925",
+      stroke: p.floor ? "#c0603c" : "none", "stroke-width": 2,
+    });
+    dot.append(svgElement("title", {}, `week ${p.week}: ${p.weight.toFixed(2)} kg` + (p.floor ? " (floor)" : "")));
+    svg.append(dot);
+  }
+}
+
+show(0);
+</script>
+</body>
+</html>
