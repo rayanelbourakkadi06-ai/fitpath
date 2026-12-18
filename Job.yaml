@@ -1,0 +1,49 @@
+# Job.yaml - run fitpath once, in one pod, and finish.
+#
+# A Job (not a Deployment) because fitpath is a batch program: it
+# calculates, prints, exits. Kubernetes counts the Job as Complete when
+# the container exits 0.
+#
+#   kubectl apply -f Job.yaml
+#   kubectl wait --for=condition=complete job/fitpath-cut --timeout=60s
+#   kubectl logs job/fitpath-cut
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: fitpath-cut
+  labels:
+    app: fitpath
+    case: valid-cut
+spec:
+  backoffLimit: 2              # a real crash may deserve a retry or two
+  activeDeadlineSeconds: 60    # the program takes milliseconds; 60 s = stuck
+  template:
+    metadata:
+      labels:
+        app: fitpath
+        case: valid-cut
+    spec:
+      restartPolicy: Never     # a new pod per retry keeps each attempt's logs
+      securityContext:
+        runAsNonRoot: true     # refuse to start if the image ever runs as root
+        runAsUser: 65532       # the unprivileged user the image runs as
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: fitpath
+          image: fitpath:1.0
+          imagePullPolicy: Never   # use the image loaded into minikube, no registry
+          args: ["sex=m", "age=25", "height=180", "weight=90", "goal=85",
+                 "activity=moderate", "pace=normal"]
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true   # fitpath never writes files
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests:              # what the scheduler reserves
+              cpu: 10m
+              memory: 8Mi
+            limits:                # the ceiling; a static C binary needs far less
+              cpu: 100m
+              memory: 32Mi
