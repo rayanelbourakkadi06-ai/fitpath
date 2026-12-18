@@ -1,0 +1,51 @@
+# Job-bad.yaml - a Job that is SUPPOSED to fail.
+#
+# It proves the failure path works end to end: fitpath rejects
+# activity=couch with exit code 22, the pod ends in Error, and the Job
+# is marked Failed straight away.
+#
+#   kubectl apply -f Job-bad.yaml
+#   kubectl wait --for=condition=failed job/fitpath-bad --timeout=60s
+#   kubectl logs job/fitpath-bad          -> error: activity: unknown value 'couch'
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: fitpath-bad
+  labels:
+    app: fitpath
+    case: invalid-input
+spec:
+  # Bad input gives the same error every time, so retrying only wastes
+  # pods. 0 = one attempt, then Failed.
+  backoffLimit: 0
+  activeDeadlineSeconds: 60
+  template:
+    metadata:
+      labels:
+        app: fitpath
+        case: invalid-input
+    spec:
+      restartPolicy: Never
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: fitpath
+          image: fitpath:1.0
+          imagePullPolicy: Never
+          args: ["sex=m", "age=25", "height=180", "weight=90", "goal=85",
+                 "activity=couch", "pace=normal"]
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests:
+              cpu: 10m
+              memory: 8Mi
+            limits:
+              cpu: 100m
+              memory: 32Mi
