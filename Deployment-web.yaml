@@ -1,0 +1,72 @@
+# Deployment-web.yaml - keep the fitpath web server running, always.
+#
+# A Job runs to completion and stops; a Deployment is for programs that
+# should never stop. Kubernetes keeps `replicas` copies alive: if a pod
+# crashes or is deleted, a new one is started automatically.
+#
+#   minikube image load fitpath-web:1.0
+#   kubectl apply -f Deployment-web.yaml -f Service-web.yaml
+#   kubectl rollout status deployment/fitpath-web
+#   minikube service fitpath-web --url        -> open that URL in a browser
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: fitpath-web
+  labels:
+    app: fitpath-web
+spec:
+  replicas: 2                  # two copies: one can die and the site stays up
+  selector:
+    matchLabels:
+      app: fitpath-web         # "these pods belong to me"
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0        # during an update, never drop below 2 ready pods
+      maxSurge: 1
+  template:
+    metadata:
+      labels:
+        app: fitpath-web
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: web
+          image: fitpath-web:1.0
+          imagePullPolicy: Never
+          ports:
+            - name: http
+              containerPort: 8080
+          # readiness: "may this pod receive traffic yet?" A pod that is
+          # not ready is taken out of the Service until it is.
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 2
+            periodSeconds: 5
+          # liveness: "is this pod still healthy?" After 3 failed checks
+          # in a row, Kubernetes restarts the container.
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 10
+            failureThreshold: 3
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true   # server.py never writes files
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests:
+              cpu: 50m
+              memory: 32Mi
+            limits:              # Python needs more than the C binary alone
+              cpu: 250m
+              memory: 128Mi
