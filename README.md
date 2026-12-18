@@ -1,5 +1,8 @@
 # fitpath: a week-by-week path to your goal weight
 
+[![ci](https://github.com/rayanelbourakkadi06-ai/fitpath/actions/workflows/ci.yml/badge.svg)](https://github.com/rayanelbourakkadi06-ai/fitpath/actions/workflows/ci.yml)
+[![ci-website](https://github.com/rayanelbourakkadi06-ai/fitpath/actions/workflows/ci-website.yml/badge.svg)](https://github.com/rayanelbourakkadi06-ai/fitpath/actions/workflows/ci-website.yml)
+
 **Course:** Software Development and Operation, Constructor University Bremen (Prof. Mariana Macedo)
 **Author:** Rayan ([@rayanelbourakkadi06-ai](https://github.com/rayanelbourakkadi06-ai))
 
