@@ -1,0 +1,256 @@
+# ci.yml - the main pipeline for fitpath.
+#
+#   lint  ->  build-and-test  ->  kubernetes-test  ->  publish (main only)
+#
+# Each stage only starts if the one before passed, so a broken commit is
+# stopped as early (and cheaply) as possible. The image is built ONCE,
+# saved as an artifact, and that exact file is what gets tested in
+# Kubernetes and pushed to the registry - never a rebuild.
+
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:        # "Run workflow" button for a manual re-run
+
+permissions:
+  contents: read            # least privilege; publish asks for more itself
+
+# Naming the shell explicitly makes GitHub run it with "-eo pipefail".
+# Without pipefail, "docker build ... | tee log" would report tee's
+# success even when the build itself failed - a fake green run.
+defaults:
+  run:
+    shell: bash
+
+env:
+  IMAGE: fitpath:ci
+  WEB_IMAGE: fitpath-web:ci
+
+jobs:
+  # -------------------------------------------------------------------
+  lint:
+    name: lint Dockerfile, C code, shell scripts
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7.0.1
+
+      - name: hadolint (Dockerfile best practices)
+        uses: hadolint/hadolint-action@v3.5.0
+        with:
+          dockerfile: Dockerfile
+
+      - name: C compiles with zero warnings
+        run: |
+          gcc -std=c11 -Wall -Wextra -Werror -pedantic -o fitpath fitpath.c fitpath_core.c -lm
+          gcc -std=c11 -Wall -Wextra -Werror -pedantic -o test_fitpath test_fitpath.c fitpath_core.c -lm
+
+      - name: shellcheck (bash scripts)
+        run: shellcheck test.sh test-web.sh
+
+      # The workflows are code too: actionlint catches wrong keys, bad
+      # expressions and shell mistakes inside run: blocks.
+      - name: actionlint (workflow files)
+        run: docker run --rm -v "$PWD:/repo" -w /repo rhysd/actionlint:1.7.7 -color
+
+  # -------------------------------------------------------------------
+  build-and-test:
+    name: build image, unit tests, end-to-end tests
+    needs: lint
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7.0.1
+
+      - name: C tests on the runner (unit, smoke, regression, integration ...)
+        run: |
+          mkdir -p results
+          # ./fitpath too: the integration tests run the real program
+          gcc -std=c11 -Wall -Wextra -Werror -pedantic -o fitpath fitpath.c fitpath_core.c -lm
+          gcc -std=c11 -Wall -Wextra -Werror -pedantic -o test_fitpath test_fitpath.c fitpath_core.c -lm
+          ./test_fitpath | tee results/unit-tests.txt
+
+      # The Dockerfile's verify stage runs the same unit tests again,
+      # this time inside the container's toolchain. A failure stops here.
+      - name: docker build (runs unit tests inside Docker)
+        run: docker build --progress=plain -t "$IMAGE" . 2>&1 | tee results/docker-build.txt
+
+      - name: end-to-end tests (test.sh)
+        run: ./test.sh "$IMAGE"
+
+      # Same Dockerfile, "web" stage: reuses the tested binary from the
+      # verify stage (cached), plus server.py and index.html.
+      - name: build the web image (Phase 6)
+        run: docker build --target web -t "$WEB_IMAGE" .
+
+      - name: save both images for the next jobs
+        run: docker save "$IMAGE" "$WEB_IMAGE" -o fitpath-image.tar
+
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: fitpath-image
+          path: fitpath-image.tar
+          retention-days: 3
+
+      - name: upload test results
+        if: always()        # most useful exactly when something failed
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: test-results
+          path: results/
+
+  # -------------------------------------------------------------------
+  kubernetes-test:
+    name: Kubernetes on minikube (one pod, failing pod, many pods, CronJob, web Deployment)
+    needs: build-and-test
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7.0.1
+
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: fitpath-image
+
+      - name: start minikube
+        uses: medyagh/setup-minikube@v0.0.21
+
+      - name: load the tested image into the cluster
+        run: |
+          docker load -i fitpath-image.tar
+          # the manifests ask for fitpath:1.0 with imagePullPolicy: Never
+          docker tag "$IMAGE" fitpath:1.0
+          docker tag "$WEB_IMAGE" fitpath-web:1.0
+          minikube image load fitpath:1.0
+          minikube image load fitpath-web:1.0
+          mkdir -p results
+
+      - name: "one pod: Job.yaml completes"
+        run: |
+          kubectl apply -f Job.yaml
+          kubectl wait --for=condition=complete job/fitpath-cut --timeout=120s
+          kubectl logs job/fitpath-cut | tee results/k8s-job.txt
+          grep -q "goal 85.0 kg reached in 10 weeks" results/k8s-job.txt
+
+      - name: "failing pod: Job-bad.yaml fails once, exit 22, no retry"
+        run: |
+          kubectl apply -f Job-bad.yaml
+          kubectl wait --for=condition=failed job/fitpath-bad --timeout=120s
+          kubectl logs job/fitpath-bad | tee results/k8s-job-bad.txt
+          pods=$(kubectl get pods -l job-name=fitpath-bad --no-headers | wc -l)
+          code=$(kubectl get pods -l job-name=fitpath-bad \
+                 -o jsonpath='{.items[0].status.containerStatuses[0].state.terminated.exitCode}')
+          echo "pods=$pods exit=$code"
+          test "$pods" -eq 1 && test "$code" -eq 22
+
+      - name: "many pods: Indexed Job-sweep.yaml, 4 goals"
+        run: |
+          kubectl apply -f Job-sweep.yaml
+          kubectl wait --for=condition=complete job/fitpath-goal-sweep --timeout=180s
+          kubectl get pods -l job-name=fitpath-goal-sweep -o wide | tee results/k8s-sweep-pods.txt
+          for i in 0 1 2 3; do
+            pod=$(kubectl get pods -l "job-name=fitpath-goal-sweep,batch.kubernetes.io/job-completion-index=$i" -o name)
+            kubectl logs "$pod" | grep "^result:" | sed "s/^/index $i: /"
+          done | tee results/k8s-sweep.txt
+          test "$(grep -c 'reached in' results/k8s-sweep.txt)" -eq 4
+          grep -q "goal 70.0 kg" results/k8s-sweep.txt
+          grep -q "goal 73.0 kg" results/k8s-sweep.txt
+
+      - name: "CronJob: valid schedule, manual trigger completes"
+        run: |
+          kubectl apply -f CronJob.yaml
+          kubectl get cronjob fitpath-weekly-weighin
+          kubectl create job fitpath-weighin-ci --from=cronjob/fitpath-weekly-weighin
+          kubectl wait --for=condition=complete job/fitpath-weighin-ci --timeout=120s
+          kubectl logs job/fitpath-weighin-ci | tee results/k8s-cronjob.txt
+          grep -q "reached in" results/k8s-cronjob.txt
+
+      - name: "web Deployment: 2 replicas behind a Service"
+        run: |
+          kubectl apply -f Deployment-web.yaml -f Service-web.yaml
+          kubectl rollout status deployment/fitpath-web --timeout=180s
+          ready=$(kubectl get deployment fitpath-web -o jsonpath='{.status.readyReplicas}')
+          echo "ready replicas: $ready"
+          test "$ready" -eq 2
+          # Through the Service's NodePort, i.e. the way a browser would.
+          url="http://$(minikube ip):30080"
+          curl -fsS "$url/healthz" | tee results/k8s-web-healthz.txt
+          curl -fsS -X POST "$url/api/project" -H 'Content-Type: application/json' \
+            -d '{"sex":"m","age":"25","height":"180","weight":"90","goal":"85","activity":"moderate","pace":"normal"}' \
+            | tee results/k8s-web-project.json
+          grep -q '"reached": true' results/k8s-web-project.json
+          code=$(curl -s -o /dev/null -w '%{http_code}' -X POST "$url/api/project" -d '{"sex":"x"}')
+          echo "bad input -> HTTP $code"
+          test "$code" -eq 400
+
+      - name: "web Deployment heals itself when a pod dies"
+        run: |
+          victim=$(kubectl get pods -l app=fitpath-web -o jsonpath='{.items[0].metadata.name}')
+          echo "deleting $victim on purpose"
+          kubectl delete pod "$victim" --wait=false
+          sleep 2
+          kubectl wait --for=condition=available deployment/fitpath-web --timeout=120s
+          kubectl rollout status deployment/fitpath-web --timeout=120s
+          kubectl get pods -l app=fitpath-web | tee results/k8s-web-heal.txt
+          test "$(kubectl get deployment fitpath-web -o jsonpath='{.status.readyReplicas}')" -eq 2
+          curl -fsS "http://$(minikube ip):30080/healthz"
+
+      - name: collect cluster state
+        if: always()
+        run: |
+          mkdir -p results
+          kubectl get jobs,cronjobs,pods -o wide > results/k8s-state.txt 2>&1 || true
+          kubectl describe jobs > results/k8s-describe.txt 2>&1 || true
+
+      - name: upload Kubernetes results
+        if: always()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: test-results-kubernetes
+          path: results/
+
+  # -------------------------------------------------------------------
+  publish:
+    name: publish image to ghcr.io
+    needs: kubernetes-test
+    # Only real pushes to main publish. Pull requests and other branches
+    # stop after testing, so the registry only ever holds tested main code.
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write       # needed to push to ghcr.io
+    steps:
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: fitpath-image
+
+      - uses: docker/login-action@v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: tag and push
+        env:
+          OWNER: ${{ github.repository_owner }}
+        run: |
+          # ghcr.io rejects upper-case names, but GitHub usernames may have
+          # them, so the owner is lower-cased here (bash ${var,,}).
+          registry="ghcr.io/${OWNER,,}"
+          docker load -i fitpath-image.tar
+          for pair in "$IMAGE fitpath" "$WEB_IMAGE fitpath-web"; do
+            read -r local_image name <<< "$pair"
+            for tag in 1.0 "sha-${GITHUB_SHA::7}" latest; do
+              docker tag "$local_image" "$registry/$name:$tag"
+              # ghcr.io can answer "unknown blob" once while it creates a
+              # brand-new package (seen on our first fitpath-web push), so
+              # retry a few times before calling it a real failure.
+              for attempt in 1 2 3; do
+                docker push "$registry/$name:$tag" && break
+                [ "$attempt" -eq 3 ] && exit 1
+                echo "push failed (attempt $attempt), retrying in 10 s"; sleep 10
+              done
+            done
+            echo "published $registry/$name (1.0, sha-${GITHUB_SHA::7}, latest)" >> "$GITHUB_STEP_SUMMARY"
+          done
